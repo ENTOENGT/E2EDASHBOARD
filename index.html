@@ -3,10 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>StockPulse — Inventory & Sales Command Center</title>
+<title>ENTOEN — Inventory & Sales Command Center</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="entoen-data.js"></script>
 <style>
 :root{
   --orange:rgba(246,134,22,1);
@@ -340,6 +338,7 @@ tbody tr:last-child td{border-bottom:none}
 .btn-del:hover{border-color:var(--bad);background:#fdeceb;color:var(--bad)}
 
 </style>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
 <body>
 
@@ -1523,6 +1522,371 @@ function deleteUser(id){ const i=USERS.findIndex(x=>x.id===id); if(i<0)return; c
   document.addEventListener('click',function(e){ var el=e.target; while(el&&el!==document){ if(el.hasAttribute&&el.hasAttribute('data-onclick')){ runAttr(el,'data-onclick'); return; } el=el.parentNode; } },true);
   document.addEventListener('change',function(e){ if(e.target&&e.target.getAttribute&&e.target.getAttribute('data-onchange')) runAttr(e.target,'data-onchange'); },true);
   document.addEventListener('input',function(e){ if(e.target&&e.target.getAttribute&&e.target.getAttribute('data-oninput')) runAttr(e.target,'data-oninput'); },true);
+})();
+
+</script>
+<script>
+/* ============================================================
+   ENTOEN — LIVE LAYER (Supabase)
+   Keeps the prototype's in-memory arrays as a cache, but:
+     • loads them from Supabase after login
+     • saves every change to Supabase, then reloads
+   This makes data permanent while leaving all the existing
+   render functions untouched.
+
+   >>> PASTE YOUR PROJECT URL + ANON KEY BELOW <<<
+============================================================ */
+const SUPABASE_URL  = 'https://tvcktbwarcjersnyogbq.supabase.co';   // Settings → API → Project URL
+const SUPABASE_ANON = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR2Y2t0YndhcmNqZXJzbnlvZ2JxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODM0OTMyNzUsImV4cCI6MjA5OTA2OTI3NX0.boQXJ9uEVqe_6fz8wfa8x0uQQU10_S4oTUNLt6u8Vf8';               // Settings → API → anon public key
+
+const LIVE = (SUPABASE_URL.indexOf('YOUR-PROJECT') === -1);  // true once you paste real keys
+let sb = null;
+if (LIVE && window.supabase) { sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON); }
+
+/* maps so we can translate names <-> uuids the UI never sees */
+let BRAND_ID = {};   // name -> id
+let BRAND_NAME = {}; // id -> name
+let WH_ID = {};      // name -> id
+let PROD_ID = {};    // sku -> id
+let INWARD_ID = {};  // our display id -> db id
+let OUTWARD_ID = {}; // our display id -> db id
+
+async function liveLoadAll(){
+  if(!LIVE) return;
+  // brands
+  const { data: brands } = await sb.from('brands').select('*').order('name');
+  BRANDS.length=0; BRAND_ID={}; BRAND_NAME={};
+  (brands||[]).forEach(b=>{ BRANDS.push(b.name); BRAND_ID[b.name]=b.id; BRAND_NAME[b.id]=b.name; });
+
+  // warehouses
+  const { data: whs } = await sb.from('warehouses').select('*').order('name');
+  WAREHOUSES.length=0; WH_ID={};
+  (whs||[]).forEach(w=>{ WAREHOUSES.push(w.name); WH_ID[w.name]=w.id; });
+
+  // products
+  const { data: prods } = await sb.from('products').select('*, brands(name)').order('sku');
+  PRODUCTS.length=0; PROD_ID={};
+  (prods||[]).forEach(p=>{
+    PRODUCTS.push({ sku:p.sku, name:p.name, brand:p.brands?p.brands.name:'', cost:Number(p.unit_cost)||0, price:Number(p.unit_price)||0, reorder:p.reorder_point||0, max:p.max_level||0 });
+    PROD_ID[p.sku]=p.id;
+  });
+
+  // inward
+  const { data: inw } = await sb.from('inward').select('*, products(sku), warehouses(name), brands(name)').order('created_at',{ascending:false});
+  INWARD.length=0; INWARD_ID={};
+  (inw||[]).forEach(r=>{
+    const disp = r.id;
+    INWARD.push({ id:disp, type:r.type, boe:r.boe_no, po:r.po_no, supplier:r.brands?r.brands.name:'', sku:r.products?r.products.sku:'', qty:r.qty, value:Number(r.value)||0, wh:r.warehouses?r.warehouses.name:'', date:r.date, grn:r.grn||'' });
+    INWARD_ID[disp]=r.id;
+  });
+
+  // outward
+  const { data: out } = await sb.from('outward').select('*, products(sku,brand_id), warehouses(name)').order('date',{ascending:false});
+  OUTWARD.length=0; OUTWARD_ID={};
+  (out||[]).forEach(o=>{
+    const disp=o.id;
+    OUTWARD.push({ id:disp, order:o.order_ref, channel:o.channel, sku:o.products?o.products.sku:'', qty:o.qty, price:Number(o.selling_price)||0, commission:Number(o.commission)||0, date:o.date, wh:o.warehouses?o.warehouses.name:'', brand:'' });
+    OUTWARD_ID[disp]=o.id;
+  });
+
+  // transfers
+  const { data: trs } = await sb.from('transfers').select('*, products(sku), from:from_wh(name), to:to_wh(name)').order('created_at',{ascending:false});
+  TRANSFERS.length=0;
+  (trs||[]).forEach(t=>{
+    TRANSFERS.push({ id:t.id, sku:t.products?t.products.sku:'', qty:t.qty, from:t.from?t.from.name:'', to:t.to?t.to.name:'', date:t.date, status:t.status });
+  });
+
+  // stock (from the inventory view — already brand-filtered by RLS)
+  const { data: inv } = await sb.from('inventory').select('*');
+  STOCK.length=0;
+  (inv||[]).forEach(s=>{ STOCK.push({ sku:s.sku, wh:s.warehouse, qty:Number(s.on_hand)||0 }); });
+
+  // users (admin only; RLS lets admin read all)
+  if (isAdmin()) {
+    const { data: us } = await sb.from('profiles').select('*, user_brands(brand_id)').order('created_at');
+    USERS.length=0;
+    (us||[]).forEach(u=>{
+      USERS.push({ id:u.id, name:u.name, email:u.email, role:u.role==='admin'?'admin':'brand',
+        brands:(u.user_brands||[]).map(x=>BRAND_NAME[x.brand_id]).filter(Boolean),
+        active:u.active, mustReset:u.must_reset_password });
+    });
+  }
+}
+
+/* ---------- LOGIN via Supabase ---------- */
+async function liveLogin(email, password){
+  const { data, error } = await sb.auth.signInWithPassword({ email, password });
+  if (error) throw new Error('Incorrect email or password.');
+  const { data:{ user } } = await sb.auth.getUser();
+  const { data: profile } = await sb.from('profiles').select('*, user_brands(brand_id)').eq('id', user.id).single();
+  if (!profile) throw new Error('No profile found for this account.');
+  if (!profile.active) { await sb.auth.signOut(); throw new Error('This account is deactivated.'); }
+  CURRENT = {
+    id: profile.id, name: profile.name, email: profile.email,
+    role: profile.role==='admin' ? 'admin' : 'brand',
+    brands: [], active: profile.active, mustReset: profile.must_reset_password
+  };
+  ROLE = CURRENT.role;
+  // load brand map first so we can resolve this user's brand names
+  const { data: brands } = await sb.from('brands').select('*');
+  BRAND_NAME={}; (brands||[]).forEach(b=>BRAND_NAME[b.id]=b.name);
+  CURRENT.brands = (profile.user_brands||[]).map(x=>BRAND_NAME[x.brand_id]).filter(Boolean);
+  return CURRENT;
+}
+async function liveSetPassword(newPass){
+  const { error } = await sb.auth.updateUser({ password: newPass });
+  if (error) throw error;
+  await sb.from('profiles').update({ must_reset_password:false }).eq('id', CURRENT.id);
+  CURRENT.mustReset = false;
+}
+async function liveLogout(){ if(sb) await sb.auth.signOut(); }
+
+/* ---------- WRITES (persist then reload) ---------- */
+async function liveAddBrand(name){ const { error } = await sb.from('brands').insert({ name }); if(error) throw error; await liveLoadAll(); }
+async function liveRemoveBrand(name){ const id=BRAND_ID[name]; if(!id) return; const { error } = await sb.from('brands').delete().eq('id', id); if(error) throw error; await liveLoadAll(); }
+async function liveAddWarehouse(name){ const { error } = await sb.from('warehouses').insert({ name }); if(error) throw error; await liveLoadAll(); }
+async function liveRemoveWarehouse(name){ const id=WH_ID[name]; if(!id) return; const { error } = await sb.from('warehouses').delete().eq('id', id); if(error) throw error; await liveLoadAll(); }
+
+async function liveEnsureProduct(sku, name, brandName, cost){
+  if (PROD_ID[sku]) {
+    if (cost && cost>0) await sb.from('products').update({ unit_cost:cost }).eq('id', PROD_ID[sku]);
+    return PROD_ID[sku];
+  }
+  const brand_id = BRAND_ID[brandName];
+  const { data, error } = await sb.from('products').insert({ sku, name:name||sku, brand_id, unit_cost:cost||0 }).select('id').single();
+  if (error) throw error;
+  PROD_ID[sku]=data.id;
+  return data.id;
+}
+async function liveAddProduct(p){
+  const brand_id = BRAND_ID[p.brand];
+  const { error } = await sb.from('products').insert({ sku:p.sku, name:p.name, brand_id, unit_cost:p.cost, unit_price:p.price, reorder_point:p.reorder, max_level:p.max });
+  if (error) throw error; await liveLoadAll();
+}
+async function liveAddInward(r){
+  const product_id = await liveEnsureProduct(r.sku, r.sku, r.supplier, r.unitCost||0);
+  const { error } = await sb.from('inward').insert({
+    type:r.type, boe_no:r.boe, po_no:r.po, brand_id:BRAND_ID[r.supplier], product_id,
+    qty:r.qty, unit_cost:r.unitCost||0, value:r.value, warehouse_id:WH_ID[r.wh], date:r.date, grn:r.grn,
+    created_by: CURRENT.id
+  });
+  if (error) throw error; await liveLoadAll();
+}
+async function liveDeleteInward(dispId){ const id=INWARD_ID[dispId]||dispId; const { error } = await sb.from('inward').delete().eq('id', id); if(error) throw error; await liveLoadAll(); }
+async function liveAddOutward(o){
+  const product_id = PROD_ID[o.sku];
+  const { error } = await sb.from('outward').insert({
+    channel:o.channel, order_ref:o.order, product_id, qty:o.qty, selling_price:o.price,
+    commission:o.commission||0, warehouse_id:WH_ID[o.wh], date:o.date, created_by:CURRENT.id
+  });
+  if (error) throw error; await liveLoadAll();
+}
+async function liveDeleteOutward(dispId){ const id=OUTWARD_ID[dispId]||dispId; const { error } = await sb.from('outward').delete().eq('id', id); if(error) throw error; await liveLoadAll(); }
+async function liveAddTransfer(t){
+  const { error } = await sb.from('transfers').insert({
+    product_id:PROD_ID[t.sku], qty:t.qty, from_wh:WH_ID[t.from], to_wh:WH_ID[t.to], date:t.date, created_by:CURRENT.id
+  });
+  if (error) throw error; await liveLoadAll();
+}
+async function liveCreateUser(u){
+  const { data, error } = await sb.functions.invoke('create-user', {
+    body: { name:u.name, email:u.email, tempPassword:u.pass, brandIds:(u.brands||[]).map(n=>BRAND_ID[n]).filter(Boolean) }
+  });
+  if (error) throw new Error(error.message||'Could not create user');
+  if (data && data.error) throw new Error(data.error);
+  await liveLoadAll();
+}
+async function liveSetUserActive(id, active){ await sb.from('profiles').update({ active }).eq('id', id); await liveLoadAll(); }
+
+</script>
+<script>
+/* ============================================================
+   ENTOEN — LIVE OVERRIDES
+   Loads last. When Supabase keys are set (LIVE=true), these
+   replace the prototype's in-memory actions with permanent
+   Supabase-backed ones. When keys are NOT set, the original
+   in-memory behaviour is kept so the file still runs as a demo.
+============================================================ */
+(function(){
+  if (!LIVE) {
+    // No keys pasted yet — stay in demo mode, but warn once on login.
+    const _origDoLogin = doLogin;
+    window.doLogin = function(){
+      toast('Demo mode — paste your Supabase keys in the file to go live');
+      _origDoLogin();
+    };
+    return;
+  }
+
+  // ---------- LOGIN ----------
+  window.doLogin = async function(){
+    const email=(document.getElementById('email').value||'').trim().toLowerCase();
+    const pass=document.getElementById('password').value||'';
+    try{
+      const user = await liveLogin(email, pass);
+      if (user.mustReset){ showPasswordReset(user); return; }
+      await liveLoadAll();
+      enterApp(user);
+    }catch(err){ loginError(err.message||'Login failed'); }
+  };
+
+  window.submitPasswordReset = async function(){
+    const p1=document.getElementById('newPass').value||'';
+    const p2=document.getElementById('newPass2').value||'';
+    const e=document.getElementById('resetErr');
+    if(p1.length<6){ e.textContent='Password must be at least 6 characters.'; e.style.display='block'; return; }
+    if(p1!==p2){ e.textContent='Passwords do not match.'; e.style.display='block'; return; }
+    try{
+      await liveSetPassword(p1);
+      document.getElementById('resetView').style.display='none';
+      document.getElementById('loginView').style.display='block';
+      await liveLoadAll();
+      enterApp(CURRENT);
+    }catch(err){ e.textContent=err.message||'Could not set password'; e.style.display='block'; }
+  };
+
+  window.logout = async function(){
+    try{ await liveLogout(); }catch(e){}
+    CURRENT=null;
+    document.getElementById('app').classList.remove('show');
+    document.getElementById('login').style.display='flex';
+    document.getElementById('loginView').style.display='block';
+    document.getElementById('resetView').style.display='none';
+    const le=document.getElementById('loginErr'); if(le) le.style.display='none';
+  };
+
+  // ---------- BRANDS ----------
+  window.addBrand = async function(){
+    const n=(document.getElementById('b_name').value||'').trim();
+    if(!n){toast('Enter a brand name');return;}
+    if(BRANDS.includes(n)){toast('That brand exists');return;}
+    try{ await liveAddBrand(n); toast('Brand created · '+n); RENDER.brands(); }
+    catch(e){ toast(e.message||'Could not create brand'); }
+  };
+  window.removeBrand = async function(b){
+    try{ await liveRemoveBrand(b); toast('Brand removed'); RENDER.brands(); }
+    catch(e){ toast('Remove that brand’s products first'); }
+  };
+
+  // ---------- WAREHOUSES ----------
+  window.addWarehouse = async function(){
+    const n=(document.getElementById('w_name').value||'').trim();
+    if(!n){toast('Enter a warehouse name');return;}
+    if(WAREHOUSES.includes(n)){toast('That warehouse exists');return;}
+    try{ await liveAddWarehouse(n); buildWhFilter(); toast('Warehouse created · '+n); RENDER.warehouses(); }
+    catch(e){ toast(e.message||'Could not create warehouse'); }
+  };
+  window.removeWarehouse = async function(w){
+    try{ await liveRemoveWarehouse(w); buildWhFilter(); toast('Warehouse removed'); RENDER.warehouses(); }
+    catch(e){ toast('That warehouse still holds stock'); }
+  };
+
+  // ---------- PRODUCTS ----------
+  window.saveProduct = async function(){
+    const sku=(document.getElementById('p_sku').value||'').trim();
+    const name=(document.getElementById('p_name').value||'').trim();
+    const brand=document.getElementById('p_brand').value;
+    if(!sku||!name){ toast('Enter SKU code and product name'); return; }
+    if(!brand){ toast('Create a brand first'); return; }
+    if(PRODUCTS.some(p=>p.sku===sku)){ toast('That SKU already exists'); return; }
+    try{
+      await liveAddProduct({ sku, name, brand,
+        cost:parseInt(document.getElementById('p_cost').value)||0,
+        price:parseInt(document.getElementById('p_price').value)||0,
+        reorder:parseInt(document.getElementById('p_reorder').value)||0,
+        max:parseInt(document.getElementById('p_max').value)||0 });
+      toast('Product added · '+sku); RENDER.inward();
+    }catch(e){ toast(e.message||'Could not add product'); }
+  };
+
+  // ---------- INWARD ----------
+  window.saveInward = async function(){
+    const sku=document.getElementById('in_sku').value; if(!sku){ toast('Add a product first'); return; }
+    const p=prod(sku);
+    const qty=parseInt(document.getElementById('in_qty').value)||0;
+    const boe=document.getElementById('in_boe').value.trim();
+    const po=document.getElementById('in_po').value.trim();
+    if(!boe){ toast('Enter the BOE Declaration No.'); return; }
+    if(!po){ toast('Enter the PO Number'); return; }
+    if(!qty){ toast('Enter a quantity'); return; }
+    const wh=document.getElementById('in_wh').value; if(!wh){ toast('Select a warehouse'); return; }
+    const type=document.getElementById('in_type').value;
+    const unitCost=p.cost||0;
+    const val=parseInt(document.getElementById('in_value').value)||qty*unitCost;
+    const date=document.getElementById('in_date').value||new Date().toISOString().slice(0,10);
+    const grn=document.getElementById('in_grn').value.trim();
+    try{
+      await liveAddInward({ type, boe, po, supplier:p.brand, sku, qty, unitCost, value:val, wh, date, grn });
+      toast(`${type} saved · +${qty} ${sku} to ${wh}`); RENDER.inward();
+    }catch(e){ toast(e.message||'Could not save intake'); }
+  };
+  window.deleteInward = async function(id){
+    try{ await liveDeleteInward(id); toast('Inward deleted'); RENDER.inward(); }
+    catch(e){ toast(e.message||'Could not delete'); }
+  };
+
+  // ---------- OUTWARD ----------
+  window.saveOutward = async function(){
+    const sku=document.getElementById('ou_sku').value; if(!sku){ toast('Add a product first'); return; }
+    const p=prod(sku);
+    const qty=parseInt(document.getElementById('ou_qty').value)||0;
+    const price=parseInt(document.getElementById('ou_price').value)||p.price||0;
+    const channel=document.getElementById('ou_channel').value;
+    const wh=document.getElementById('ou_wh').value;
+    const order=document.getElementById('ou_order').value.trim()||((channel==='Amazon'?'403-':'ORD-')+Math.floor(Math.random()*9000000+1000000));
+    const commission=Math.round(parseFloat(document.getElementById('ou_comm').value)||0);
+    if(!qty){ toast('Enter a quantity'); return; }
+    if(stockQty(sku,wh)<qty){ toast(`Not enough stock: ${stockQty(sku,wh)} of ${sku} in ${wh}`); return; }
+    const date=new Date().toISOString().slice(0,10);
+    try{
+      await liveAddOutward({ order, channel, sku, qty, price, commission, wh, date });
+      toast(`Sale logged · -${qty} ${sku} from ${wh}`); renderSalesTab();
+    }catch(e){ toast(e.message||'Could not log sale'); }
+  };
+  window.deleteOutward = async function(id){
+    try{ await liveDeleteOutward(id); toast('Sale deleted'); renderSalesTab(); }
+    catch(e){ toast(e.message||'Could not delete'); }
+  };
+
+  // ---------- TRANSFERS ----------
+  window.saveTransfer = async function(){
+    const sku=document.getElementById('tr_sku').value;
+    const qty=parseInt(document.getElementById('tr_qty').value)||0;
+    const from=document.getElementById('tr_from').value, to=document.getElementById('tr_to').value;
+    const date=document.getElementById('tr_date').value||new Date().toISOString().slice(0,10);
+    if(!qty){ toast('Enter a quantity'); return; }
+    if(from===to){ toast('Choose different warehouses'); return; }
+    if(stockQty(sku,from)<qty){ toast(`Not enough stock: ${stockQty(sku,from)} in ${from}`); return; }
+    try{
+      await liveAddTransfer({ sku, qty, from, to, date });
+      toast(`Transferred ${qty} ${sku}: ${from} → ${to}`); renderTransferTab();
+    }catch(e){ toast(e.message||'Could not transfer'); }
+  };
+
+  // ---------- USERS ----------
+  window.createUser = async function(){
+    const name=(document.getElementById('u_name').value||'').trim();
+    const email=(document.getElementById('u_email').value||'').trim();
+    const pass=(document.getElementById('u_pass').value||'').trim();
+    const brands=Array.from(document.querySelectorAll('.u_brand_cb')).filter(c=>c.checked).map(c=>c.value);
+    if(!name||!email||!pass){ toast('Fill name, email and temporary password'); return; }
+    if(!brands.length){ toast('Select at least one brand'); return; }
+    try{
+      await liveCreateUser({ name, email, pass, brands });
+      toast(`User created · ${name} → ${brands.join(', ')}`); RENDER.users();
+    }catch(e){ toast(e.message||'Could not create user'); }
+  };
+  window.toggleUser = async function(id){
+    const u=USERS.find(x=>x.id===id); if(!u) return;
+    try{ await liveSetUserActive(id, !u.active); toast(!u.active?'User enabled':'User disabled'); RENDER.users(); }
+    catch(e){ toast(e.message||'Could not update user'); }
+  };
+  // deleting an auth user needs admin API; disable in-browser delete when live
+  window.deleteUser = function(){ toast('Disable the user instead, or remove them in Supabase → Authentication'); };
+
+  // ---------- CSV IMPORTS: reload from DB after import ----------
+  const _hi = window.handleInwardUpload;
+  // (imports already call RENDER.inward(); with live writes they persist per row via saveInward path)
 })();
 
 </script>
